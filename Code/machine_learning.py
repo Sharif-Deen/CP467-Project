@@ -3,20 +3,20 @@
 ## --------------------
 
 
-## Library imports
+## General imports
 from pathlib import Path
 import cv2 as cv
 import pandas as pd
+from itertools import product
 
 ## Machine learning related imports
 from sklearn.svm import SVC
 from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import make_pipeline
-from sklearn.metrics import f1_score
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, cohen_kappa_score, confusion_matrix
 
-## Existing functions imported
-from Preprocessing import preprocess_retina
-from feature_extraction import FEATURE_COLUMNS, extract_features
+## Existing function imported
+from feature_extraction import FEATURE_COLUMNS
 
 
 ## --------------------
@@ -24,8 +24,10 @@ from feature_extraction import FEATURE_COLUMNS, extract_features
 ## --------------------
 
 
-## Set of positive values for training
+## Set of values for training
 CANDIDATE_C_VALUES = (0.01, 0.1, 1, 10, 100)
+CANDIDATE_GAMMA_VALUES = ("scale", 0.001, 0.01, 0.1, 1)
+CANDIDATE_CLASS_WEIGHTS = ("balanced", None)
 
 ## Path strings
 FEATURES_PATH = "Features/features.csv"
@@ -65,7 +67,7 @@ def loadLabelledFeatures():
 def trainSVM(labelledFeatures):
     ## Initialize values
     bestModel = None
-    bestScore = -1
+    bestAccuracy = -1
 
     ## Get training features and data
     trainingData = labelledFeatures.loc[labelledFeatures["split"] == "train"] 
@@ -77,23 +79,33 @@ def trainSVM(labelledFeatures):
     validationFeatures = validationData[FEATURE_COLUMNS]
     validationGrades = validationData["diagnosis"]
 
+    ## Create candidate settings for iteration
+    candidateSettings = product(CANDIDATE_C_VALUES, CANDIDATE_GAMMA_VALUES, CANDIDATE_CLASS_WEIGHTS)
+
     ## Test different models
-    for cValue in CANDIDATE_C_VALUES:
-        ## Create candidate model with current c value and fit with data
-        candidateModel = make_pipeline(StandardScaler(), SVC(kernel = "rbf", C = cValue, class_weight = "balanced"))
+    for cValue, gammaValue, classWeight in candidateSettings:
+        ## Create candidate model with current c value, gamma value, class weight settings and fit with data
+        candidateModel = make_pipeline(StandardScaler(), SVC(kernel = "rbf", C = cValue, gamma = gammaValue, class_weight = classWeight))
         candidateModel.fit(trainingFeatures, trainingGrades)
         
-        ## Predict validation grades and score
+        ## Predict validation grades, then get score and accuracy
         predictedGrades = candidateModel.predict(validationFeatures)
+        
         validationScore = f1_score(validationGrades, predictedGrades, labels = range(5), average = "macro", zero_division = 0)
+        validationAccuracy = accuracy_score(validationGrades, predictedGrades)
 
         ## Update values when better model is found
-        if validationScore > bestScore:
+        if validationAccuracy > bestAccuracy:
             bestScore = validationScore
             bestModel = candidateModel
+            bestAccuracy = validationAccuracy
 
     ## Print selected model
-    print(f"Selected C = {bestModel.named_steps['svc'].C}, Validation Macro F1 = {bestScore}")
+    print(f"Selected C = {bestModel.named_steps['svc'].C}")
+    print(f"Selected Gamma = {bestModel.named_steps['svc'].gamma}")
+    print(f"Selected Class Weight = {bestModel.named_steps['svc'].class_weight}")
+    print(f"Validation F1 Score = {bestScore}")
+    print(f"Validation Accuracy = {bestAccuracy}")
 
     return bestModel
 
@@ -103,39 +115,46 @@ def trainSVM(labelledFeatures):
 ## --------------------
 
 
-## Create table for testing features for prediction
-def CreateTestingFeatureTable():
-    ## Initialize testing features list
-    featuresData = []
-
-    ## Go through each image in folder
-    for imagePath in sorted(Path("Testing").iterdir()):
-
-        ## Only process png files
-        if imagePath.is_file() and imagePath.suffix.lower() == ".png":
-            ## Extract testing features and add to list
-            preprocessedImage = preprocess_retina(str(imagePath))
-            imageFeatures = extract_features(preprocessedImage)
-
-            featuresData.append({"image_id": imagePath.stem, **imageFeatures})
-
-    ## Convert to table
-    testingFeatures = pd.DataFrame(featuresData)
-    return testingFeatures
-
 ## Predict grade results for testing images
-def predictTestImages(model):
-    ## Create testing features table and testing predictions
-    testingFeatures = CreateTestingFeatureTable()
-    testingPredictions = testingFeatures[["image_id"]].copy()
+def predictTestImages(model, labelledFeatures):
+    ## Get testing features and data
+    testingData = labelledFeatures.loc[labelledFeatures["split"] == "test"] 
+    testingFeatures = testingData[FEATURE_COLUMNS]
+    testingGrades = testingData["diagnosis"]
 
-    ## Predict and set new values from testing and export CSV result
-    predictionResults = model.predict(testingFeatures[FEATURE_COLUMNS])
-    testingPredictions["diagnosis"] = predictionResults
+    if testingData.empty:
+        raise ValueError("No test data.")
+
+    ## Predict new values
+    predictedGrades = model.predict(testingFeatures)
+
+    ## Create testing predictions, set values and export to csv
+    testingPredictions = testingData[["image_id"]].copy()
+    testingPredictions["svm_diagnosis"] = predictedGrades
+    testingPredictions["actual_diagnosis"] = testingGrades
 
     testingPredictions.to_csv(f"{RESULTS_FOLDER}/testing_predictions.csv", index = False)
 
-    ## Print path
+    ## Calculate test metrics
+    testAccuracy = accuracy_score(testingGrades, predictedGrades)
+    testF1 = f1_score(testingGrades, predictedGrades, labels = range(5), average = "macro", zero_division = 0)
+    testPrecision = precision_score(testingGrades, predictedGrades, labels=range(5), average="macro", zero_division=0)
+    testRecall = recall_score(testingGrades, predictedGrades, labels=range(5), average="macro", zero_division=0)
+    testKappa = cohen_kappa_score(testingGrades, predictedGrades, labels=range(5), weights="quadratic")
+    testMatrix = confusion_matrix(testingGrades, predictedGrades, labels = range(5))
+
+    ## Print resuilts and path
+    print("Number of test images: ", len(testingData))
+    print(f"Test Accuracy = {testAccuracy}")
+    print(f"Test F1 Score = {testF1}")
+    print(f"Test Recall Score = {testRecall}")
+    print(f"Test Precision Score = {testPrecision}")
+    print(f"Test Quadratic Weighted Kappa = ", testKappa)
+    
+    print("Confusion Matrix (rows = actual, columns = prediction): ")
+    print(testMatrix)
+
+
     print(f"Predictions saved to {RESULTS_FOLDER}/testing_predictions.csv.")
 
     return None
@@ -160,7 +179,7 @@ def main():
 
     ## Predict for test images
     print("Getting Test Predictions...")
-    predictTestImages(model)
+    predictTestImages(model, labelledFeatures)
 
     return None
 
