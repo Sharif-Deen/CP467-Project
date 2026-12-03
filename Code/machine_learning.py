@@ -67,7 +67,7 @@ def loadLabelledFeatures():
 def trainSVM(labelledFeatures):
     ## Initialize values
     bestModel = None
-    bestAccuracy = -1
+    bestScore = -1
 
     ## Get training features and data
     trainingData = labelledFeatures.loc[labelledFeatures["split"] == "train"] 
@@ -95,7 +95,7 @@ def trainSVM(labelledFeatures):
         validationAccuracy = accuracy_score(validationGrades, predictedGrades)
 
         ## Update values when better model is found
-        if validationAccuracy > bestAccuracy:
+        if validationScore > bestScore:
             bestScore = validationScore
             bestModel = candidateModel
             bestAccuracy = validationAccuracy
